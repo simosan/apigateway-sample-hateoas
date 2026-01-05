@@ -1,0 +1,359 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: SAM template for SuperReceipt Lambda functions with VPC configuration
+
+Parameters:
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+    Description: VPC ID for Lambda deployment
+  SubnetIds:
+    Type: List<AWS::EC2::Subnet::Id>
+    Description: Private subnet IDs for Lambda VPC configuration
+  SecurityGroupId:
+    Type: String
+    Description: Security Group ID for Lambda functions
+  LambdaLayerArn:
+    Type: String
+    Description: ARN of the Python runtime layer
+  LambdaRuntime:
+    Type: String
+    Description: Lambda runtime environment
+  LambdaArchitectures:
+    Type: String
+    Description: Lambda architecture type
+  S3BucketName:
+    Type: String
+    Description: S3 bucket name for Lambda operations
+  S3ParameterKey:
+    Type: String
+    Description: S3 key for parameter file
+  S3KeyPath:
+    Type: String
+    Description: S3 key path for superreceipt data
+  PgDatabase:
+    Type: String
+    Description: PostgreSQL database name
+  PgUser:
+    Type: String
+    Description: PostgreSQL username
+  PgPassword:
+    Type: String
+    NoEcho: true
+    Description: PostgreSQL password
+  PgHost:
+    Type: String
+    Description: PostgreSQL host endpoint
+  PgPort:
+    Type: String
+    Description: PostgreSQL port
+  PgSchema:
+    Type: String
+    Description: PostgreSQL schema name
+  PgTable:
+    Type: String
+    Description: PostgreSQL table name
+  DynamoDBTmpTable:
+    Type: String
+    Description: DynamoDB temporary info table name
+  CodeS3Bucket:
+    Type: String
+    Description: S3 bucket containing Lambda function code
+  CodeS3Key:
+    Type: String
+    Description: S3 key for Lambda function code zip file
+  CreateS3VpcEndpoint:
+    Type: String
+    Default: "false"
+    Description: Whether to create S3 VPC Endpoint (true or false). Set to false if already exists.
+    AllowedValues:
+      - "true"
+      - "false"
+  CreateDynamoDBVpcEndpoint:
+    Type: String
+    Default: "false"
+    Description: Whether to create DynamoDB VPC Endpoint (true or false). Set to false if already exists.
+    AllowedValues:
+      - "true"
+      - "false"
+
+Conditions:
+  CreateS3VpcEndpointCondition: !Equals [ !Ref CreateS3VpcEndpoint, "true" ]
+  CreateDynamoDBVpcEndpointCondition: !Equals [ !Ref CreateDynamoDBVpcEndpoint, "true" ]
+
+Globals:
+  Function:
+    Timeout: 900
+    MemorySize: 256
+    Runtime: !Ref LambdaRuntime
+    Architectures:
+      - !Ref LambdaArchitectures
+    VpcConfig:
+      SubnetIds: !Ref SubnetIds
+      SecurityGroupIds:
+        - !Ref SecurityGroupId
+    Layers:
+      - !Ref LambdaLayerArn
+    LoggingConfig:
+      LogGroup: !Ref LambdaLogGroup
+
+Resources:
+  # Lambda用CloudWatchLogsグループ
+  LambdaLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/superreceipt"
+      RetentionInDays: 30
+
+  # CloudWatch Logs用VPCエンドポイント（Interfaceタイプ）
+  LogsVpcEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId: !Ref VpcId
+      ServiceName: !Sub "com.amazonaws.${AWS::Region}.logs"
+      VpcEndpointType: Interface
+      PrivateDnsEnabled: true
+      SubnetIds: !Ref SubnetIds
+      SecurityGroupIds:
+        - !Ref LogsVpcEndpointSG
+
+  # S3用VPCエンドポイント（Gatewayタイプ）
+  S3VpcEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Condition: CreateS3VpcEndpointCondition
+    Properties:
+      VpcId: !Ref VpcId
+      ServiceName: !Sub "com.amazonaws.${AWS::Region}.s3"
+      VpcEndpointType: Gateway
+
+  # DynamoDB用VPCエンドポイント（Gatewayタイプ）
+  DynamoDBVpcEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Condition: CreateDynamoDBVpcEndpointCondition
+    Properties:
+      VpcId: !Ref VpcId
+      ServiceName: !Sub "com.amazonaws.${AWS::Region}.dynamodb"
+      VpcEndpointType: Gateway
+
+  # InterfaceタイプのVPCエンドポイント用セキュリティグループ
+  VpcEndpointSG:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Security Group for Interface VPC Endpoints
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: 0.0.0.0/0
+          Description: Allow HTTPS
+      SecurityGroupEgress:
+        - IpProtocol: -1
+          CidrIp: 0.0.0.0/0
+
+  # CloudWatchLogs用VPCエンドポイントのセキュリティグループ
+  LogsVpcEndpointSG:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Security Group for CloudWatch Logs VPC Endpoint
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: 0.0.0.0/0
+          Description: Allow HTTPS
+      SecurityGroupEgress:
+        - IpProtocol: -1
+          CidrIp: 0.0.0.0/0
+
+  # Lambda用IAMロール（S3、DynamoDB、CloudWatch Logsアクセス許可）
+  LambdaExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole
+      Policies:
+        - PolicyName: S3Access
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:PutObject
+                  - s3:ListBucket
+                Resource:
+                  - !Sub "arn:aws:s3:::${S3BucketName}"
+                  - !Sub "arn:aws:s3:::${S3BucketName}/*"
+        - PolicyName: DynamoDBAccess
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - dynamodb:PutItem
+                  - dynamodb:GetItem
+                  - dynamodb:UpdateItem
+                Resource:
+                  - !Sub "arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${DynamoDBTmpTable}"
+        - PolicyName: CloudWatchLogsAccess
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - logs:CreateLogGroup
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !GetAtt LambdaLogGroup.Arn
+
+  # get_request_url用Lambda関数定義
+  GetRequestUrlFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: get_request_url
+      CodeUri:
+        Bucket: !Ref CodeS3Bucket
+        Key: !Ref CodeS3Key
+      Handler: get_request_url.get_request_url
+      Role: !GetAtt LambdaExecutionRole.Arn
+      Timeout: 30
+      MemorySize: 256
+      Environment:
+        Variables:
+          BUCKET_NAME: !Ref S3BucketName
+          KEY_PATH: !Ref S3KeyPath
+          S3_PARAMETER_KEY: !Ref S3ParameterKey
+          DYNAMODB_TMP_TABLE: !Ref DynamoDBTmpTable
+      Policies:
+        - S3CrudPolicy:
+            BucketName: !Ref S3BucketName
+        - DynamoDBCrudPolicy:
+            TableName: !Ref DynamoDBTmpTable
+
+  # get_superreciept用Lambda関数定義
+  GetSuperReceieptFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: get_superreciept
+      CodeUri:
+        Bucket: !Ref CodeS3Bucket
+        Key: !Ref CodeS3Key
+      Handler: get_superreciept.get_superreciept
+      Role: !GetAtt LambdaExecutionRole.Arn
+      Timeout: 900
+      MemorySize: 512
+      Environment:
+        Variables:
+          BUCKET_NAME: !Ref S3BucketName
+          KEY_PATH: !Ref S3KeyPath
+          PGDATABASE: !Ref PgDatabase
+          PGUSER: !Ref PgUser
+          PGPASSWORD: !Ref PgPassword
+          PGHOST: !Ref PgHost
+          PGPORT: !Ref PgPort
+          PGSCHEMA: !Ref PgSchema
+          PGTABLE: !Ref PgTable
+      Policies:
+        - S3CrudPolicy:
+            BucketName: !Ref S3BucketName
+
+  # get_file用Lambda関数定義
+  GetFileFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: get_file
+      CodeUri:
+        Bucket: !Ref CodeS3Bucket
+        Key: !Ref CodeS3Key
+      Handler: get_file.get_file
+      Role: !GetAtt LambdaExecutionRole.Arn
+      Timeout: 30
+      MemorySize: 256
+      Environment:
+        Variables:
+          BUCKET_NAME: !Ref S3BucketName
+          KEY_PATH: !Ref S3KeyPath
+      Policies:
+        - S3ReadPolicy:
+            BucketName: !Ref S3BucketName
+
+  # API Gateway用Lambda関数の実行許可（get_request_url)
+  GetRequestUrlFunctionPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref GetRequestUrlFunction
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+
+  # StepFunctions用Lambda関数の実行許可（get_superreciept)
+  GetSuperReceieptFunctionStepFunctionsPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref GetSuperReceieptFunction
+      Action: lambda:InvokeFunction
+      Principal: states.amazonaws.com
+
+  # API Gateway用Lambda関数の実行許可（get_file)
+  GetFileFunctionPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref GetFileFunction
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+
+Outputs:
+  GetRequestUrlFunctionArn:
+    Description: ARN of get_request_url Lambda function
+    Value: !GetAtt GetRequestUrlFunction.Arn
+    Export:
+      Name: !Sub "${AWS::StackName}-GetRequestUrlFunctionArn"
+
+  GetSuperReceieptFunctionArn:
+    Description: ARN of get_superreciept Lambda function
+    Value: !GetAtt GetSuperReceieptFunction.Arn
+    Export:
+      Name: !Sub "${AWS::StackName}-GetSuperReceieptFunctionArn"
+
+  GetRequestUrlFunctionName:
+    Description: Name of get_request_url Lambda function
+    Value: !Ref GetRequestUrlFunction
+    Export:
+      Name: !Sub "${AWS::StackName}-GetRequestUrlFunctionName"
+
+  GetSuperReceieptFunctionName:
+    Description: Name of get_superreciept Lambda function
+    Value: !Ref GetSuperReceieptFunction
+    Export:
+      Name: !Sub "${AWS::StackName}-GetSuperReceieptFunctionName"
+
+  GetFileFunctionArn:
+    Description: ARN of get_file Lambda function
+    Value: !GetAtt GetFileFunction.Arn
+    Export:
+      Name: !Sub "${AWS::StackName}-GetFileFunctionArn"
+
+  GetFileFunctionName:
+    Description: Name of get_file Lambda function
+    Value: !Ref GetFileFunction
+    Export:
+      Name: !Sub "${AWS::StackName}-GetFileFunctionName"
+
+  LogGroupName:
+    Description: CloudWatch Log Group for Lambda functions
+    Value: !Ref LambdaLogGroup
+    Export:
+      Name: !Sub "${AWS::StackName}-LogGroupName"
+
+  LogsVpcEndpointId:
+    Description: VPC Endpoint ID for CloudWatch Logs
+    Value: !Ref LogsVpcEndpoint
+    Export:
+      Name: !Sub "${AWS::StackName}-LogsVpcEndpointId"

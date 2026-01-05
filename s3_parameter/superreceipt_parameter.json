@@ -1,0 +1,6 @@
+{
+    "reqendpoint": "{APPNAME}",
+    "requrl": "https://{APIID}.execute-api.{region}.amazonaws.com/{STAGE}/{APPNAME}/superreceiptlog",
+    "statusurl": "https://{APIID}.execute-api.{region}.amazonaws.com/{STAGE}/{APPNAME}/superreceiptlog/status",
+    "downloadurl": "https://{APIID}.execute-api.{region}.amazonaws.com/{STAGE}/{APPNAME}/download"
+}

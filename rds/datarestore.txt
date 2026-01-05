@@ -1,0 +1,6 @@
+# ローカルダンプ
+pg_dump -U $PGUSER -d $PGDATABASE -t super_receipt_log > ./work/super_receipt_log.dump
+
+# RDSインポート
+psql -h $PGHOST -p $PGPORT -U $PGUSER -d $PGDATABASE < ./work/super_receipt_log.dump
+

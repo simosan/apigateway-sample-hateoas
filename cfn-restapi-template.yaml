@@ -1,0 +1,477 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Private API Gateway (REST) for SuperReceipt with Lambda and StepFunctions integration
+
+Parameters:
+  ApiName:
+    Type: String
+    Description: Name of the API Gateway REST API.
+  StageName:
+    Type: String
+    Description: Deployment stage name.
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+    Description: VPC ID where the Private API will be accessible.
+  SubnetIds:
+    Type: List<AWS::EC2::Subnet::Id>
+    Description: Private subnet IDs for the VPC endpoint (Interface type).
+  LambdaStackName:
+    Type: String
+    Description: Name of the SAM Lambda stack to import Lambda ARN from.
+  CreateStepFunctions:
+    Type: String
+    Default: "true"
+    Description: Whether to create StepFunctions State Machine (true or false).
+    AllowedValues:
+      - "true"
+      - "false"
+  CreateExecuteApiVpcEndpoint:
+    Type: String
+    Default: "true"
+    Description: Whether to create execute-api VPC Endpoint (true or false).
+    AllowedValues:
+      - "true"
+      - "false"
+  ExistingStateMachineArn:
+    Type: String
+    Default: ""
+    Description: ARN of existing StepFunctions State Machine (required if CreateStepFunctions is false).
+  ClientSecurityGroupId:
+    Type: String
+    Default: ""
+  ExecuteApiVpcEndpoint:
+    Type: String
+    Default: "true"
+    Description: Whether to create execute-api VPC Endpoint (true or false).
+    AllowedValues:
+      - "true"
+      - "false"
+  VpcEndpointId:
+    Type: String
+    Default: ""
+    Description: Existing VPC Endpoint ID (vpce-xxxxx). Required if ExecuteApiVpcEndpoint is false.
+
+Conditions:
+  UseClientSG:
+    Fn::Not:
+      - Fn::Equals:
+          - Ref: ClientSecurityGroupId
+          - ""
+  CreateExecuteApiVpcEndpointCondition: !Equals [ !Ref CreateExecuteApiVpcEndpoint, "true" ]
+  CreateStepFunctionsCondition: !Equals [ !Ref CreateStepFunctions, "true" ]
+
+Resources:
+  # API Gateway用のCloudWatch Logsへの書き込みロール
+  ApiGatewayCloudWatchLogsRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: apigateway.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AmazonAPIGatewayPushToCloudWatchLogs
+
+  # API GatewayがCloudWatch Logsにログを書き込むための設定
+  ApiGatewayAccount:
+    Type: AWS::ApiGateway::Account
+    Properties:
+      CloudWatchRoleArn: !GetAtt ApiGatewayCloudWatchLogsRole.Arn
+
+  ## API Gateway用のLambda実行権限付与（samで作成したLambda関数をAPI Gatewayから呼び出すため）
+  # samで作成したLambda関数(get_request_url用)の名前をImportValueで取得して設定
+  GetRequestUrlLambdaPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !ImportValue
+        Fn::Sub: "${LambdaStackName}-GetRequestUrlFunctionName"
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:*/*/*"
+
+  # samで作成したLambda関数(get_superreciept用)の名前をImportValueで取得して設定
+  GetSuperReceieptLambdaPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !ImportValue
+        Fn::Sub: "${LambdaStackName}-GetSuperReceieptFunctionName"
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:*/*/*"
+
+  # samで作成したLambda関数(get_file用)の名前をImportValueで取得して設定
+  GetFileLambdaPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !ImportValue
+        Fn::Sub: "${LambdaStackName}-GetFileFunctionName"
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:*/*/*"
+
+
+  # API GatewayからStepFunctionsを呼び出すためのIAMロール
+  ApiGatewayStepFunctionsRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: apigateway.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: AllowInvokeStepFunctions
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - states:StartExecution
+                Resource:
+                  - !If
+                    - CreateStepFunctionsCondition
+                    - !Ref SuperReceieptStateMachine
+                    - !Ref ExistingStateMachineArn
+        - PolicyName: AllowDescribeExecution
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - states:DescribeExecution
+                Resource:
+                  - !Sub "arn:aws:states:${AWS::Region}:${AWS::AccountId}:execution:*"
+
+  # StepFunctionsがLambdaを呼び出すためのIAMロール（get_superreciept用だけ）
+  StepFunctionsExecutionRole:
+    Type: AWS::IAM::Role
+    Condition: CreateStepFunctionsCondition
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: states.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: AllowInvokeLambda
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - lambda:InvokeFunction
+                Resource:
+                  - !ImportValue
+                    Fn::Sub: "${LambdaStackName}-GetSuperReceieptFunctionArn"
+
+  # StepFunctiosのステートマシン(APIGW→StepFunctions→Lambda)を作成
+  SuperReceieptStateMachine:
+    Type: AWS::StepFunctions::StateMachine
+    Condition: CreateStepFunctionsCondition
+    Properties:
+      StateMachineType: STANDARD
+      RoleArn: !GetAtt StepFunctionsExecutionRole.Arn
+      DefinitionString: !Sub
+        - |
+          {
+            "Comment": "SuperReceipt Log Extraction State Machine",
+            "StartAt": "InvokeLambda",
+            "States": {
+              "InvokeLambda": {
+                "Type": "Task",
+                "Resource": "${LambdaArn}",
+                "End": true
+              }
+            }
+          }
+        - LambdaArn:
+            Fn::ImportValue: !Sub "${LambdaStackName}-GetSuperReceieptFunctionArn"
+
+  ## Private REST API
+  # 接続元VPCエンドポイントを指定したPrivate API Gateway REST API
+  RestApi:
+    Type: AWS::ApiGateway::RestApi
+    Properties:
+      Name: !Ref ApiName
+      EndpointConfiguration:
+        Types:
+          - PRIVATE
+        VpcEndpointIds:
+          - !If
+            - CreateExecuteApiVpcEndpointCondition
+            - !Ref ExecuteApiVpcEndpointResource
+            - !Ref VpcEndpointId
+      Policy:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: "*"
+            Action: execute-api:Invoke
+            Resource: !Sub "arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:*/*/*/*"
+            Condition:
+              StringEquals:
+                aws:sourceVpce: !If
+                  - CreateExecuteApiVpcEndpointCondition
+                  - !Ref ExecuteApiVpcEndpointResource
+                  - !Ref VpcEndpointId
+
+  # リソース登録 - Root resource: /superreceipt
+  SuperReceipt:
+    Type: AWS::ApiGateway::Resource
+    Properties:
+      RestApiId: !Ref RestApi
+      ParentId: !GetAtt RestApi.RootResourceId
+      PathPart: superreceipt
+
+  # メソッド登録 - POST /superreceipt - Lambda (get_request_url)
+  PostSuperReceipt:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref RestApi
+      ResourceId: !Ref SuperReceipt
+      HttpMethod: POST
+      AuthorizationType: NONE
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri: !Sub
+          - "arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${LambdaArn}/invocations"
+          - LambdaArn:
+              Fn::ImportValue: !Sub "${LambdaStackName}-GetRequestUrlFunctionArn"
+      MethodResponses:
+        - StatusCode: 200
+
+  # リソース登録 - /superreceipt/superreceiptlog
+  SuperReceieptLog:
+    Type: AWS::ApiGateway::Resource
+    Properties:
+      RestApiId: !Ref RestApi
+      ParentId: !Ref SuperReceipt
+      PathPart: superreceiptlog
+
+  # メソッド登録 - POST /superreceipt/superreceiptlog - StepFunctions StartExecution
+  PostSuperReceieptLog:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref RestApi
+      ResourceId: !Ref SuperReceieptLog
+      HttpMethod: POST
+      AuthorizationType: NONE
+      Integration:
+        Type: AWS
+        IntegrationHttpMethod: POST
+        Uri: !Sub "arn:aws:apigateway:${AWS::Region}:states:action/StartExecution"
+        Credentials: !GetAtt ApiGatewayStepFunctionsRole.Arn
+        PassthroughBehavior: NEVER
+        RequestTemplates:
+          application/json: !Sub |
+            #set($inputRoot = $input.path('$'))
+            {
+              "stateMachineArn": "$stageVariables.stateMachineArn",
+              "input": "$util.escapeJavaScript($input.json('$'))"
+            }
+        IntegrationResponses:
+          - StatusCode: 200
+            ResponseTemplates:
+              application/json: |
+                #set($inputRoot = $input.path('$'))
+                {
+                  "executionArn": "$inputRoot.executionArn",
+                  "startDate": "$inputRoot.startDate"
+                }
+      MethodResponses:
+        - StatusCode: 200
+
+  # リソース登録 - /superreceipt/superreceiptlog/status
+  SuperReceieptLogStatus:
+    Type: AWS::ApiGateway::Resource
+    Properties:
+      RestApiId: !Ref RestApi
+      ParentId: !Ref SuperReceieptLog
+      PathPart: status
+
+  # メソッド登録 - GET /superreceipt/superreceiptlog/status - StepFunctions DescribeExecution
+  GetSuperReceieptLogStatus:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref RestApi
+      ResourceId: !Ref SuperReceieptLogStatus
+      HttpMethod: GET
+      AuthorizationType: NONE
+      RequestParameters:
+        method.request.querystring.executionArn: true
+      Integration:
+        Type: AWS
+        IntegrationHttpMethod: POST
+        Uri: !Sub "arn:aws:apigateway:${AWS::Region}:states:action/DescribeExecution"
+        Credentials: !GetAtt ApiGatewayStepFunctionsRole.Arn
+        PassthroughBehavior: WHEN_NO_TEMPLATES
+        ContentHandling: CONVERT_TO_TEXT
+        RequestTemplates:
+          application/json: |
+            {
+              "executionArn": "$util.escapeJavaScript($input.params('executionArn'))"
+            }
+        IntegrationResponses:
+          - StatusCode: 200
+            SelectionPattern: ""
+            ResponseTemplates:
+              application/json: |
+                $input.json('$')
+      MethodResponses:
+        - StatusCode: 200
+
+  # リソース登録 - /superreceipt/download
+  SuperReceieptDownload:
+    Type: AWS::ApiGateway::Resource
+    Properties:
+      RestApiId: !Ref RestApi
+      ParentId: !Ref SuperReceipt
+      PathPart: download
+
+  # リソース登録 - /superreceipt/download/{reqid}
+  SuperReceieptDownloadReqId:
+    Type: AWS::ApiGateway::Resource
+    Properties:
+      RestApiId: !Ref RestApi
+      ParentId: !Ref SuperReceieptDownload
+      PathPart: "{reqid}"
+
+  # メソッド登録 - GET /superreceipt/download/{reqid} - Lambda (get_file)
+  GetSuperReceieptDownload:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref RestApi
+      ResourceId: !Ref SuperReceieptDownloadReqId
+      HttpMethod: GET
+      AuthorizationType: NONE
+      RequestParameters:
+        method.request.path.reqid: true
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri: !Sub
+          - "arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${LambdaArn}/invocations"
+          - LambdaArn:
+              Fn::ImportValue: !Sub "${LambdaStackName}-GetFileFunctionArn"
+      MethodResponses:
+        - StatusCode: 200
+
+  # API Deployment
+  ApiDeployment:
+    Type: AWS::ApiGateway::Deployment
+    Properties:
+      RestApiId: !Ref RestApi
+    DependsOn:
+      - PostSuperReceipt
+      - PostSuperReceieptLog
+      - GetSuperReceieptLogStatus
+      - GetSuperReceieptDownload
+
+  # API Stage
+  ApiStage:
+    Type: AWS::ApiGateway::Stage
+    DependsOn: ApiGatewayAccount
+    Properties:
+      RestApiId: !Ref RestApi
+      DeploymentId: !Ref ApiDeployment
+      StageName: !Ref StageName
+      Variables:
+        stateMachineArn: !If
+          - CreateStepFunctionsCondition
+          - !Ref SuperReceieptStateMachine
+          - !Ref ExistingStateMachineArn
+      MethodSettings:
+        - ResourcePath: "/*"
+          HttpMethod: "*"
+          LoggingLevel: INFO
+          MetricsEnabled: true
+          DataTraceEnabled: true
+      AccessLogSetting:
+        DestinationArn: !GetAtt ApiAccessLogGroup.Arn
+        Format: '{"requestId":"$context.requestId","extendedRequestId":"$context.extendedRequestId","sourceIp":"$context.identity.sourceIp","vpcEndpointId":"$context.identity.vpcEndpointId","userAgent":"$context.identity.userAgent","httpMethod":"$context.httpMethod","resourcePath":"$context.resourcePath","status":"$context.status","error":"$context.error.message","integrationStatus":"$context.integrationStatus","integrationLatency":"$context.integrationLatency"}'
+
+  # API Gatewayのアクセスログ保存用CloudWatch Logsグループ
+  ApiAccessLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/apigw/${ApiName}-${StageName}"
+      RetentionInDays: 7
+
+  # Execute API VPC Endpoint
+  ExecuteApiVpcEndpointResource:
+    Type: AWS::EC2::VPCEndpoint
+    Condition: CreateExecuteApiVpcEndpointCondition
+    Properties:
+      VpcId: !Ref VpcId
+      ServiceName: !Sub "com.amazonaws.${AWS::Region}.execute-api"
+      VpcEndpointType: Interface
+      PrivateDnsEnabled: true
+      SubnetIds: !Ref SubnetIds
+      SecurityGroupIds:
+        - !Ref ExecuteApiEndpointSG
+
+  # VPC Endpoint Security Group
+  ExecuteApiEndpointSG:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Security Group for API Gateway execute-api VPC Endpoint
+      VpcId: !Ref VpcId
+      SecurityGroupEgress:
+        - IpProtocol: -1
+          CidrIp: 0.0.0.0/0
+
+  # ClientVPNのセキュリティグループからのHTTPSアクセスを許可
+  ExecuteApiEndpointSGIngressFromClientSG:
+    Type: AWS::EC2::SecurityGroupIngress
+    Condition: UseClientSG
+    Properties:
+      GroupId: !Ref ExecuteApiEndpointSG
+      IpProtocol: tcp
+      FromPort: 443
+      ToPort: 443
+      SourceSecurityGroupId: !Ref ClientSecurityGroupId
+      Description: Allow HTTPS from ClientVPN
+
+Outputs:
+  ApiId:
+    Description: REST API ID
+    Value: !Ref RestApi
+    Export:
+      Name: !Sub "${ApiName}:ApiId"
+
+  PostSuperReceieptUrl:
+    Description: URL for POST /superreceipt (Lambda - get_request_url)
+    Value: !Sub "https://${RestApi}.execute-api.${AWS::Region}.amazonaws.com/${StageName}/superreceipt"
+
+  PostSuperReceieptLogUrl:
+    Description: URL for POST /superreceipt/superreceiptlog (StepFunctions)
+    Value: !Sub "https://${RestApi}.execute-api.${AWS::Region}.amazonaws.com/${StageName}/superreceipt/superreceiptlog"
+
+  GetSuperReceieptLogStatusUrl:
+    Description: URL for GET /superreceipt/superreceiptlog/status (StepFunctions)
+    Value: !Sub "https://${RestApi}.execute-api.${AWS::Region}.amazonaws.com/${StageName}/superreceipt/superreceiptlog/status"
+
+  StateMachineArn:
+    Description: ARN of the StepFunctions State Machine
+    Condition: CreateStepFunctionsCondition
+    Value: !Ref SuperReceieptStateMachine
+    Export:
+      Name: !Sub "${ApiName}:StateMachineArn"
+
+  VpcEndpointId:
+    Description: Execute API VPC Endpoint ID
+    Value: !If
+      - CreateExecuteApiVpcEndpointCondition
+      - !Ref ExecuteApiVpcEndpointResource
+      - !Ref VpcEndpointId
+
+  VpcEndpointSecurityGroupId:
+    Description: Security Group ID attached to the VPC Endpoint
+    Value: !Ref ExecuteApiEndpointSG

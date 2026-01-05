@@ -1,0 +1,37 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: 'DynamoDB tables for SuperReceipt'
+
+Resources:
+  SuperReceiptLogTmpInfoTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: SUPERRECIPTLOG-TMPINFO
+      AttributeDefinitions:
+        - AttributeName: reqid
+          AttributeType: S
+        - AttributeName: reqendpoint
+          AttributeType: S
+      KeySchema:
+        - AttributeName: reqid
+          KeyType: HASH
+        - AttributeName: reqendpoint
+          KeyType: RANGE
+      ProvisionedThroughput:
+        ReadCapacityUnits: 5
+        WriteCapacityUnits: 5
+      TimeToLiveSpecification:
+        Enabled: true
+        AttributeName: put_date_gmt
+
+Outputs:
+  SuperReceiptLogTmpInfoTable:
+    Description: Name of the SuperReceipt DynamoDB table
+    Value: !Ref SuperReceiptLogTmpInfoTable
+    Export:
+      Name: !Sub '${AWS::StackName}-SuperReceiptLog-TmpInfo-TableName'
+
+  SuperReceiptLogTmpInfoTableArn:
+    Description: ARN of the SuperReceipt DynamoDB table
+    Value: !GetAtt SuperReceiptLogTmpInfoTable.Arn
+    Export:
+      Name: !Sub '${AWS::StackName}-SuperReceiptLog-TmpInfo-TableArn'
