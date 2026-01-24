@@ -138,8 +138,9 @@ if [ -z "$STACK_EXISTS" ]; then
             ParameterKey=SubnetIds,ParameterValue=\"$SUBNETIDS\" \
             ParameterKey=ClientSecurityGroupId,ParameterValue=$CLIENT_VPN_SG_ID \
             ParameterKey=LambdaStackName,ParameterValue=$LAMBDA_STACK_NAME \
-            ParameterKey=CreateStepFunctions,ParameterValue=true \
-            ParameterKey=CreateExecuteApiVpcEndpoint,ParameterValue=true \
+            ParameterKey=CreateStepFunctions,ParameterValue=$CREATESF \
+            ParameterKey=CreateExecuteApiVpcEndpoint,ParameterValue=$CREATEEXECLUTEAPIVPCE \
+            ParameterKey=ExistingVpcEndpointId,ParameterValue=${EXISTING_EXECUTE_API_VPCE_ID:-} \
             ParameterKey=ApiName,ParameterValue=$APPNAME \
             ParameterKey=StageName,ParameterValue=$STAGE \
         --capabilities CAPABILITY_NAMED_IAM
@@ -161,8 +162,9 @@ else
             ParameterKey=SubnetIds,ParameterValue=\"$SUBNETIDS\" \
             ParameterKey=ClientSecurityGroupId,ParameterValue=$CLIENT_VPN_SG_ID \
             ParameterKey=LambdaStackName,ParameterValue=$LAMBDA_STACK_NAME \
-            ParameterKey=CreateStepFunctions,ParameterValue=true \
-            ParameterKey=CreateExecuteApiVpcEndpoint,ParameterValue=true \
+            ParameterKey=CreateStepFunctions,ParameterValue=$CREATESF \
+            ParameterKey=CreateExecuteApiVpcEndpoint,ParameterValue=false \
+            ParameterKey=ExistingVpcEndpointId,ParameterValue=${EXISTING_EXECUTE_API_VPCE_ID:-} \
             ParameterKey=ApiName,ParameterValue=$APPNAME \
             ParameterKey=StageName,ParameterValue=$STAGE \
         --capabilities CAPABILITY_NAMED_IAM 2>&1 || true)
@@ -205,6 +207,7 @@ echo "  - API:    $API_STACK_NAME"
 echo ""
 
 # Step6: s3Parameterのアップロード
+export APIID=$APIID
 echo -e "${YELLOW}[Step 6] Uploading S3 parameter file...${NC}"
 (cd ./s3_parameter && ./upload_parameter_to_s3.sh)
 if [ $? -ne 0 ]; then

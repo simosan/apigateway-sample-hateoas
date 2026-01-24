@@ -31,6 +31,10 @@ Parameters:
     AllowedValues:
       - "true"
       - "false"
+  ExistingVpcEndpointId:
+    Type: String
+    Default: ""
+    Description: Existing VPC Endpoint ID (vpce-xxxxx). Required if CreateExecuteApiVpcEndpoint is false.
   ExistingStateMachineArn:
     Type: String
     Default: ""
@@ -38,17 +42,6 @@ Parameters:
   ClientSecurityGroupId:
     Type: String
     Default: ""
-  ExecuteApiVpcEndpoint:
-    Type: String
-    Default: "true"
-    Description: Whether to create execute-api VPC Endpoint (true or false).
-    AllowedValues:
-      - "true"
-      - "false"
-  VpcEndpointId:
-    Type: String
-    Default: ""
-    Description: Existing VPC Endpoint ID (vpce-xxxxx). Required if ExecuteApiVpcEndpoint is false.
 
 Conditions:
   UseClientSG:
@@ -57,6 +50,7 @@ Conditions:
           - Ref: ClientSecurityGroupId
           - ""
   CreateExecuteApiVpcEndpointCondition: !Equals [ !Ref CreateExecuteApiVpcEndpoint, "true" ]
+  UseExistingVpcEndpointCondition: !Equals [ !Ref CreateExecuteApiVpcEndpoint, "false" ]
   CreateStepFunctionsCondition: !Equals [ !Ref CreateStepFunctions, "true" ]
 
 Resources:
@@ -206,7 +200,7 @@ Resources:
           - !If
             - CreateExecuteApiVpcEndpointCondition
             - !Ref ExecuteApiVpcEndpointResource
-            - !Ref VpcEndpointId
+            - !Ref ExistingVpcEndpointId
       Policy:
         Version: '2012-10-17'
         Statement:
@@ -219,7 +213,7 @@ Resources:
                 aws:sourceVpce: !If
                   - CreateExecuteApiVpcEndpointCondition
                   - !Ref ExecuteApiVpcEndpointResource
-                  - !Ref VpcEndpointId
+                  - !Ref ExistingVpcEndpointId
 
   # リソース登録 - Root resource: /superreceipt
   SuperReceipt:
@@ -415,11 +409,12 @@ Resources:
       PrivateDnsEnabled: true
       SubnetIds: !Ref SubnetIds
       SecurityGroupIds:
-        - !Ref ExecuteApiEndpointSG
+        - !If [ CreateExecuteApiVpcEndpointCondition, !Ref ExecuteApiEndpointSG, !Ref "AWS::NoValue" ]
 
-  # VPC Endpoint Security Group
+  # VPC Endpoint Security Group (新規作成する場合のみ)
   ExecuteApiEndpointSG:
     Type: AWS::EC2::SecurityGroup
+    Condition: CreateExecuteApiVpcEndpointCondition
     Properties:
       GroupDescription: Security Group for API Gateway execute-api VPC Endpoint
       VpcId: !Ref VpcId
@@ -430,7 +425,7 @@ Resources:
   # ClientVPNのセキュリティグループからのHTTPSアクセスを許可
   ExecuteApiEndpointSGIngressFromClientSG:
     Type: AWS::EC2::SecurityGroupIngress
-    Condition: UseClientSG
+    Condition: CreateExecuteApiVpcEndpointCondition
     Properties:
       GroupId: !Ref ExecuteApiEndpointSG
       IpProtocol: tcp
@@ -470,8 +465,11 @@ Outputs:
     Value: !If
       - CreateExecuteApiVpcEndpointCondition
       - !Ref ExecuteApiVpcEndpointResource
-      - !Ref VpcEndpointId
+      - !Ref ExistingVpcEndpointId
 
   VpcEndpointSecurityGroupId:
     Description: Security Group ID attached to the VPC Endpoint
-    Value: !Ref ExecuteApiEndpointSG
+    Value: !If
+      - CreateExecuteApiVpcEndpointCondition
+      - !Ref ExecuteApiEndpointSG
+      - ""
